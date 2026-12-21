@@ -11,7 +11,12 @@ CORS(app)
 
 # Database location
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "database" / "scan_results.db"
+DB_PATH = Path(
+    os.environ.get(
+        "DEVSECOPS_DB_PATH",
+        str(BASE_DIR / "database" / "scan_results.db")
+    )
+)
 
 
 # Create database and tables
