@@ -5,6 +5,9 @@ import sqlite3
 import os
 import hmac
 from pathlib import Path
+import json
+import urllib.request
+import urllib.error
 
 # ========================================
 # APPLICATION CONFIGURATION
@@ -271,6 +274,76 @@ def get_scan_findings(scan_id):
     finally:
         connection.close()
 
+
+# ========================================
+# TRIGGER GITHUB ACTIONS RESCAN
+# ========================================
+
+@app.route("/api/rescan", methods=["POST"])
+def trigger_rescan():
+
+    # Verify dashboard authorization key
+    expected_key = os.environ.get("DEVSECOPS_TRIGGER_KEY", "")
+    received_key = request.headers.get("X-Trigger-Key", "")
+
+    if not expected_key or not hmac.compare_digest(
+        received_key, expected_key
+    ):
+        return jsonify({"error": "Unauthorized request"}), 401
+
+    # GitHub configuration
+    github_token = os.environ.get("GITHUB_TOKEN", "")
+
+    if not github_token:
+        return jsonify({"error": "GitHub token not configured"}), 500
+
+    owner = "srsrilatha107-ship-it"
+    repo = "devsecops-test-repo"
+    workflow = "security-scan.yml"
+
+    github_url = (
+        f"https://api.github.com/repos/{owner}/{repo}"
+        f"/actions/workflows/{workflow}/dispatches"
+    )
+
+    payload = json.dumps({
+        "ref": "main"
+    }).encode("utf-8")
+
+    github_request = urllib.request.Request(
+        github_url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {github_token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(
+            github_request, timeout=20
+        ) as response:
+
+            return jsonify({
+                "status": "success",
+                "message": "Security rescan workflow triggered"
+            }), 200
+
+    except urllib.error.HTTPError as error:
+
+        return jsonify({
+            "error": "GitHub rejected the workflow request",
+            "github_status": error.code
+        }), 502
+
+    except urllib.error.URLError:
+
+        return jsonify({
+            "error": "Unable to connect to GitHub"
+        }), 502
 
 # ========================================
 # INITIALIZE AND RUN
