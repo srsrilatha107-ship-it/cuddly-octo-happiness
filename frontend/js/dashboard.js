@@ -356,4 +356,54 @@ async function loadFindings(scanId) {
 // 8. LOAD DASHBOARD WHEN PAGE OPENS
 // ========================================
 
-document.addEventListener("DOMContentLoaded", loadDashboard);
+document.addEventListener("DOMContentLoaded", () => {
+    loadDashboard();
+
+    const button = document.getElementById("rescan-button");
+
+    if (button) {
+        button.addEventListener("click", triggerRescan);
+    }
+});
+
+async function triggerRescan() {
+    const keyInput = document.getElementById("trigger-key");
+    const status = document.getElementById("scan-status");
+    const button = document.getElementById("rescan-button");
+
+    const key = keyInput.value.trim();
+
+    if (!key) {
+        status.textContent = "Please enter the rescan access key.";
+        return;
+    }
+
+    button.disabled = true;
+    status.textContent = "Requesting security scan...";
+
+    try {
+        const response = await fetch(`${API}/api/rescan`, {
+            method: "POST",
+            headers: {
+                "X-Trigger-Key": key
+            }
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.error || "Unable to trigger scan.");
+        }
+
+        status.textContent =
+            "Scan triggered successfully! Wait for GitHub Actions to finish.";
+
+        keyInput.value = "";
+
+    } catch (error) {
+        status.textContent = error.message;
+
+    } finally {
+        button.disabled = false;
+    }
+}

@@ -7,6 +7,7 @@
     <title>Intelligent DevSecOps Dashboard</title>
     <link rel="stylesheet" href="css/style.css">
 </head>
+
 <body>
 
     <header>
@@ -15,36 +16,68 @@
     </header>
 
     <main>
+
+       <section id="scan-controls">
+    <h2>Security Scan Controls</h2>
+
+    <p>Enter your access key to trigger a new security scan.</p>
+
+    <label for="trigger-key">Rescan Access Key</label>
+    <input
+        type="password"
+        id="trigger-key"
+        autocomplete="off"
+        placeholder="Enter your rescan access key"
+    >
+
+    <button id="rescan-button" type="button">
+        Rescan Repository
+    </button>
+
+    <p id="scan-status" role="status">
+        Ready to scan.
+    </p>
+</section>
+
+        <!-- Security Overview -->
         <section id="summary">
             <h2>Security Overview</h2>
             <div id="summary-cards"></div>
         </section>
 
+        <!-- Severity Analysis -->
         <section>
             <h2>Severity Analysis</h2>
             <div id="severity-results"></div>
         </section>
 
+        <!-- Scanner Analysis -->
         <section>
             <h2>Scanner Analysis</h2>
             <div id="scanner-results"></div>
         </section>
 
+        <!-- Recent Scans -->
         <section>
             <h2>Recent Scans</h2>
             <div id="scan-history"></div>
         </section>
 
+        <!-- Vulnerability Findings -->
         <section>
             <h2>Vulnerability Findings</h2>
             <div id="findings-table"></div>
         </section>
+
+        <!-- Developer Suggestions -->
         <section>
-    <h2>Developer Suggestions</h2>
-    <div id="developer-suggestions"></div>
-</section>
+            <h2>Developer Suggestions</h2>
+            <div id="developer-suggestions"></div>
+        </section>
+
     </main>
 
     <script src="js/dashboard.js"></script>
+
 </body>
 </html>
