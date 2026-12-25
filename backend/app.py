@@ -1,16 +1,22 @@
 
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 import sqlite3
 import os
 import hmac
 from pathlib import Path
 
+# ========================================
+# APPLICATION CONFIGURATION
+# ========================================
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+
 app = Flask(__name__)
 CORS(app)
 
 # Database location
-BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = Path(
     os.environ.get(
         "DEVSECOPS_DB_PATH",
@@ -19,7 +25,10 @@ DB_PATH = Path(
 )
 
 
-# Create database and tables
+# ========================================
+# DATABASE INITIALIZATION
+# ========================================
+
 def initialize_database():
 
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -55,26 +64,44 @@ def initialize_database():
     connection.close()
 
 
-# Existing home route
+# ========================================
+# FRONTEND ROUTES
+# ========================================
+
+# Display dashboard homepage
 @app.route("/")
 def home():
-    return jsonify({
-        "project": "Intelligent DevSecOps Framework",
-        "status": "Running"
-    })
+    return send_from_directory(FRONTEND_DIR, "index.html")
 
 
-# Health check
+# Serve CSS files
+@app.route("/css/<path:filename>")
+def serve_css(filename):
+    return send_from_directory(FRONTEND_DIR / "css", filename)
+
+
+# Serve JavaScript files
+@app.route("/js/<path:filename>")
+def serve_js(filename):
+    return send_from_directory(FRONTEND_DIR / "js", filename)
+
+
+# ========================================
+# HEALTH CHECK
+# ========================================
+
 @app.route("/health")
 def health():
     return jsonify({"status": "healthy"})
 
 
-# Receive security scan results
+# ========================================
+# RECEIVE SECURITY SCAN RESULTS
+# ========================================
+
 @app.route("/api/scan-results", methods=["POST"])
 def receive_scan_results():
 
-    # Authenticate request
     expected_token = os.environ.get("DEVSECOPS_API_TOKEN", "")
     auth_header = request.headers.get("Authorization", "")
     received_token = auth_header.removeprefix("Bearer ").strip()
@@ -106,7 +133,6 @@ def receive_scan_results():
         if not isinstance(finding, dict):
             return jsonify({"error": "Invalid finding format"}), 400
 
-    # Store scan and findings
     connection = sqlite3.connect(DB_PATH)
 
     try:
@@ -121,7 +147,6 @@ def receive_scan_results():
         scan_id = cursor.lastrowid
 
         for finding in findings:
-
             cursor.execute("""
                 INSERT INTO findings
                 (scan_id, scanner, rule_id, vulnerability,
@@ -154,8 +179,14 @@ def receive_scan_results():
     finally:
         connection.close()
 
+
+# ========================================
+# DASHBOARD DATA API
+# ========================================
+
 @app.route("/api/dashboard", methods=["GET"])
 def dashboard_data():
+
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
 
@@ -204,8 +235,14 @@ def dashboard_data():
     finally:
         connection.close()
 
+
+# ========================================
+# INDIVIDUAL SCAN FINDINGS API
+# ========================================
+
 @app.route("/api/scans/<int:scan_id>/findings", methods=["GET"])
 def get_scan_findings(scan_id):
+
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
 
@@ -234,12 +271,17 @@ def get_scan_findings(scan_id):
     finally:
         connection.close()
 
+
+# ========================================
+# INITIALIZE AND RUN
+# ========================================
+
 initialize_database()
 
 if __name__ == "__main__":
     app.run(
-        host="127.0.0.1",
-        port=5000,
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 5000)),
         debug=False,
         use_reloader=False
     )
