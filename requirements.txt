@@ -1,1 +1,6 @@
+Flask
+flask-cors
 gunicorn
+requests
+pandas
+scikit-learn
