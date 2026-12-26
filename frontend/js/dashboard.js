@@ -72,7 +72,10 @@ async function loadDashboard() {
 
                     <br><br>
 
-                    <button onclick="loadFindings(${Number(scan.id)})">
+                    <button
+                        type="button"
+                        class="view-findings-button"
+                        data-scan-id="${Number(scan.id)}">
                         View Findings
                     </button>
                 </div>
@@ -220,7 +223,13 @@ function getDeveloperSuggestion(ruleId) {
 
 async function loadFindings(scanId) {
 
+    const findingsTable = document.getElementById("findings-table");
+    const suggestionsContainer = document.getElementById("developer-suggestions");
+
     try {
+        findingsTable.textContent = `Loading findings for Scan #${scanId}...`;
+        suggestionsContainer.innerHTML = "";
+
         const response = await fetch(
             `${API}/api/scans/${encodeURIComponent(scanId)}/findings`
         );
@@ -301,7 +310,7 @@ async function loadFindings(scanId) {
             </div>
         `;
 
-        document.getElementById("findings-table").innerHTML = html;
+        findingsTable.innerHTML = html;
 
         // Developer suggestions
         let suggestionsHTML = "";
@@ -344,17 +353,17 @@ async function loadFindings(scanId) {
             `;
         });
 
-        document.getElementById("developer-suggestions").innerHTML =
+        suggestionsContainer.innerHTML =
             suggestionsHTML || "No developer suggestions available.";
 
     } catch (error) {
 
-        console.error(error);
+        console.error("Error loading findings:", error);
 
-        document.getElementById("findings-table").textContent =
+        findingsTable.textContent =
             "Unable to load vulnerability findings.";
 
-        document.getElementById("developer-suggestions").textContent =
+        suggestionsContainer.textContent =
             "Unable to load developer suggestions.";
     }
 }
@@ -493,13 +502,36 @@ async function triggerRescan() {
 
 
 // ========================================
-// 11. LOAD DASHBOARD WHEN PAGE OPENS
+// 11. LOAD DASHBOARD AND REGISTER EVENTS
 // ========================================
 
 document.addEventListener("DOMContentLoaded", () => {
 
+    // Load dashboard initially
     loadDashboard();
 
+    // View Findings button event delegation
+    const scanHistory = document.getElementById("scan-history");
+
+    if (scanHistory) {
+
+        scanHistory.addEventListener("click", (event) => {
+
+            const button = event.target.closest(".view-findings-button");
+
+            if (!button) {
+                return;
+            }
+
+            const scanId = button.dataset.scanId;
+
+            if (scanId) {
+                loadFindings(scanId);
+            }
+        });
+    }
+
+    // Rescan button
     const button = document.getElementById("rescan-button");
 
     if (button) {
