@@ -1,13 +1,15 @@
 
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
-import sqlite3
 import os
 import hmac
-from pathlib import Path
 import json
 import urllib.request
 import urllib.error
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
 
 # ========================================
 # APPLICATION CONFIGURATION
@@ -19,13 +21,23 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 app = Flask(__name__)
 CORS(app)
 
-# Database location
-DB_PATH = Path(
-    os.environ.get(
-        "DEVSECOPS_DB_PATH",
-        str(BASE_DIR / "database" / "scan_results.db")
+
+# ========================================
+# POSTGRESQL DATABASE CONNECTION
+# ========================================
+
+def get_db_connection():
+
+    database_url = os.environ.get("DATABASE_URL")
+
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is not configured")
+
+    return psycopg.connect(
+        database_url,
+        row_factory=dict_row,
+        sslmode="require"
     )
-)
 
 
 # ========================================
@@ -34,56 +46,48 @@ DB_PATH = Path(
 
 def initialize_database():
 
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with get_db_connection() as connection:
 
-    connection = sqlite3.connect(DB_PATH)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS scan_runs (
+                id BIGSERIAL PRIMARY KEY,
+                repository TEXT NOT NULL,
+                branch TEXT,
+                commit_sha TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS scan_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            repository TEXT NOT NULL,
-            branch TEXT,
-            commit_sha TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS findings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            scan_id INTEGER,
-            scanner TEXT,
-            rule_id TEXT,
-            vulnerability TEXT,
-            severity TEXT,
-            confidence TEXT,
-            file TEXT,
-            line INTEGER,
-            FOREIGN KEY(scan_id) REFERENCES scan_runs(id)
-        )
-    """)
-
-    connection.commit()
-    connection.close()
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS findings (
+                id BIGSERIAL PRIMARY KEY,
+                scan_id BIGINT REFERENCES scan_runs(id)
+                    ON DELETE CASCADE,
+                scanner TEXT,
+                rule_id TEXT,
+                vulnerability TEXT,
+                severity TEXT,
+                confidence TEXT,
+                file TEXT,
+                line INTEGER
+            )
+        """)
 
 
 # ========================================
 # FRONTEND ROUTES
 # ========================================
 
-# Display dashboard homepage
 @app.route("/")
 def home():
     return send_from_directory(FRONTEND_DIR, "index.html")
 
 
-# Serve CSS files
 @app.route("/css/<path:filename>")
 def serve_css(filename):
     return send_from_directory(FRONTEND_DIR / "css", filename)
 
 
-# Serve JavaScript files
 @app.route("/js/<path:filename>")
 def serve_js(filename):
     return send_from_directory(FRONTEND_DIR / "js", filename)
@@ -136,37 +140,37 @@ def receive_scan_results():
         if not isinstance(finding, dict):
             return jsonify({"error": "Invalid finding format"}), 400
 
-    connection = sqlite3.connect(DB_PATH)
-
     try:
-        cursor = connection.cursor()
+        with get_db_connection() as connection:
 
-        cursor.execute("""
-            INSERT INTO scan_runs
-            (repository, branch, commit_sha)
-            VALUES (?, ?, ?)
-        """, (repository, branch, commit_sha))
+            with connection.cursor() as cursor:
 
-        scan_id = cursor.lastrowid
+                cursor.execute("""
+                    INSERT INTO scan_runs
+                    (repository, branch, commit_sha)
+                    VALUES (%s, %s, %s)
+                    RETURNING id
+                """, (repository, branch, commit_sha))
 
-        for finding in findings:
-            cursor.execute("""
-                INSERT INTO findings
-                (scan_id, scanner, rule_id, vulnerability,
-                 severity, confidence, file, line)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                scan_id,
-                finding.get("scanner"),
-                finding.get("rule_id"),
-                finding.get("message"),
-                finding.get("severity"),
-                finding.get("confidence"),
-                finding.get("file"),
-                finding.get("line")
-            ))
+                scan_id = cursor.fetchone()["id"]
 
-        connection.commit()
+                for finding in findings:
+
+                    cursor.execute("""
+                        INSERT INTO findings
+                        (scan_id, scanner, rule_id, vulnerability,
+                         severity, confidence, file, line)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """, (
+                        scan_id,
+                        finding.get("scanner"),
+                        finding.get("rule_id"),
+                        finding.get("message"),
+                        finding.get("severity"),
+                        finding.get("confidence"),
+                        finding.get("file"),
+                        finding.get("line")
+                    ))
 
         return jsonify({
             "status": "success",
@@ -176,11 +180,10 @@ def receive_scan_results():
         }), 201
 
     except Exception:
-        connection.rollback()
-        return jsonify({"error": "Failed to save scan results"}), 500
-
-    finally:
-        connection.close()
+        app.logger.exception("Failed to save scan results")
+        return jsonify({
+            "error": "Failed to save scan results"
+        }), 500
 
 
 # ========================================
@@ -190,53 +193,51 @@ def receive_scan_results():
 @app.route("/api/dashboard", methods=["GET"])
 def dashboard_data():
 
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-
     try:
-        total_scans = connection.execute(
-            "SELECT COUNT(*) FROM scan_runs"
-        ).fetchone()[0]
+        with get_db_connection() as connection:
 
-        total_findings = connection.execute(
-            "SELECT COUNT(*) FROM findings"
-        ).fetchone()[0]
+            total_scans = connection.execute("""
+                SELECT COUNT(*) AS total
+                FROM scan_runs
+            """).fetchone()["total"]
 
-        severity_counts = connection.execute("""
-            SELECT severity, COUNT(*) AS count
-            FROM findings
-            GROUP BY severity
-        """).fetchall()
+            total_findings = connection.execute("""
+                SELECT COUNT(*) AS total
+                FROM findings
+            """).fetchone()["total"]
 
-        scanner_counts = connection.execute("""
-            SELECT scanner, COUNT(*) AS count
-            FROM findings
-            GROUP BY scanner
-        """).fetchall()
+            severity_counts = connection.execute("""
+                SELECT severity, COUNT(*) AS count
+                FROM findings
+                GROUP BY severity
+            """).fetchall()
 
-        recent_scans = connection.execute("""
-            SELECT id, repository, branch, commit_sha, created_at
-            FROM scan_runs
-            ORDER BY id DESC
-            LIMIT 10
-        """).fetchall()
+            scanner_counts = connection.execute("""
+                SELECT scanner, COUNT(*) AS count
+                FROM findings
+                GROUP BY scanner
+            """).fetchall()
 
+            recent_scans = connection.execute("""
+                SELECT id, repository, branch, commit_sha, created_at
+                FROM scan_runs
+                ORDER BY id DESC
+                LIMIT 10
+            """).fetchall()
+
+            return jsonify({
+                "total_scans": total_scans,
+                "total_findings": total_findings,
+                "severity_counts": severity_counts,
+                "scanner_counts": scanner_counts,
+                "recent_scans": recent_scans
+            })
+
+    except Exception:
+        app.logger.exception("Dashboard data retrieval failed")
         return jsonify({
-            "total_scans": total_scans,
-            "total_findings": total_findings,
-            "severity_counts": [
-                dict(row) for row in severity_counts
-            ],
-            "scanner_counts": [
-                dict(row) for row in scanner_counts
-            ],
-            "recent_scans": [
-                dict(row) for row in recent_scans
-            ]
-        })
-
-    finally:
-        connection.close()
+            "error": "Unable to retrieve dashboard data"
+        }), 500
 
 
 # ========================================
@@ -246,33 +247,35 @@ def dashboard_data():
 @app.route("/api/scans/<int:scan_id>/findings", methods=["GET"])
 def get_scan_findings(scan_id):
 
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-
     try:
-        findings = connection.execute("""
-            SELECT *
-            FROM findings
-            WHERE scan_id = ?
-            ORDER BY
-                CASE severity
-                    WHEN 'HIGH' THEN 1
-                    WHEN 'ERROR' THEN 1
-                    WHEN 'MEDIUM' THEN 2
-                    WHEN 'WARNING' THEN 3
-                    WHEN 'LOW' THEN 4
-                    ELSE 5
-                END
-        """, (scan_id,)).fetchall()
+        with get_db_connection() as connection:
 
+            findings = connection.execute("""
+                SELECT *
+                FROM findings
+                WHERE scan_id = %s
+                ORDER BY
+                    CASE severity
+                        WHEN 'HIGH' THEN 1
+                        WHEN 'ERROR' THEN 1
+                        WHEN 'MEDIUM' THEN 2
+                        WHEN 'WARNING' THEN 3
+                        WHEN 'LOW' THEN 4
+                        ELSE 5
+                    END
+            """, (scan_id,)).fetchall()
+
+            return jsonify({
+                "scan_id": scan_id,
+                "total_findings": len(findings),
+                "findings": findings
+            })
+
+    except Exception:
+        app.logger.exception("Findings retrieval failed")
         return jsonify({
-            "scan_id": scan_id,
-            "total_findings": len(findings),
-            "findings": [dict(row) for row in findings]
-        })
-
-    finally:
-        connection.close()
+            "error": "Unable to retrieve scan findings"
+        }), 500
 
 
 # ========================================
@@ -282,7 +285,6 @@ def get_scan_findings(scan_id):
 @app.route("/api/rescan", methods=["POST"])
 def trigger_rescan():
 
-    # Verify dashboard authorization key
     expected_key = os.environ.get("DEVSECOPS_TRIGGER_KEY", "")
     received_key = request.headers.get("X-Trigger-Key", "")
 
@@ -291,11 +293,12 @@ def trigger_rescan():
     ):
         return jsonify({"error": "Unauthorized request"}), 401
 
-    # GitHub configuration
     github_token = os.environ.get("GITHUB_TOKEN", "")
 
     if not github_token:
-        return jsonify({"error": "GitHub token not configured"}), 500
+        return jsonify({
+            "error": "GitHub token not configured"
+        }), 500
 
     owner = "srsrilatha107-ship-it"
     repo = "devsecops-test-repo"
@@ -325,25 +328,23 @@ def trigger_rescan():
     try:
         with urllib.request.urlopen(
             github_request, timeout=20
-        ) as response:
-
+        ):
             return jsonify({
                 "status": "success",
                 "message": "Security rescan workflow triggered"
             }), 200
 
     except urllib.error.HTTPError as error:
-
         return jsonify({
             "error": "GitHub rejected the workflow request",
             "github_status": error.code
         }), 502
 
     except urllib.error.URLError:
-
         return jsonify({
             "error": "Unable to connect to GitHub"
         }), 502
+
 
 # ========================================
 # INITIALIZE AND RUN

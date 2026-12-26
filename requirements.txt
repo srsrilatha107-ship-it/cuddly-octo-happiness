@@ -4,3 +4,4 @@ gunicorn
 requests
 pandas
 scikit-learn
+psycopg[binary]
