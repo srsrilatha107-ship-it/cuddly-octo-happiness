@@ -1,31 +1,39 @@
 
 const API = "https://cuddly-octo-happiness.onrender.com";
 
+// ========================================
+// 1. FETCH DASHBOARD DATA
+// ========================================
+
+async function fetchDashboardData() {
+    const response = await fetch(`${API}/api/dashboard`);
+
+    if (!response.ok) {
+        throw new Error("Unable to retrieve dashboard data");
+    }
+
+    return await response.json();
+}
+
 
 // ========================================
-// 1. LOAD DASHBOARD
+// 2. LOAD DASHBOARD
 // ========================================
 
 async function loadDashboard() {
     try {
-        const response = await fetch(`${API}/api/dashboard`);
-
-        if (!response.ok) {
-            throw new Error("Unable to retrieve dashboard data");
-        }
-
-        const data = await response.json();
+        const data = await fetchDashboardData();
 
         // Summary cards
         document.getElementById("summary-cards").innerHTML = `
             <div class="summary-card">
                 <h3>Total Scans</h3>
-                <p>${data.total_scans}</p>
+                <p>${Number(data.total_scans)}</p>
             </div>
 
             <div class="summary-card">
                 <h3>Total Findings</h3>
-                <p>${data.total_findings}</p>
+                <p>${Number(data.total_findings)}</p>
             </div>
         `;
 
@@ -36,7 +44,7 @@ async function loadDashboard() {
                     <span class="severity ${escapeHTML(item.severity)}">
                         ${escapeHTML(item.severity)}
                     </span>
-                    — ${item.count} findings
+                    — ${Number(item.count)} findings
                 </div>
             `).join("");
 
@@ -45,7 +53,7 @@ async function loadDashboard() {
             data.scanner_counts.map(item => `
                 <div class="data-item">
                     ${escapeHTML(item.scanner)}
-                    — ${item.count} findings
+                    — ${Number(item.count)} findings
                 </div>
             `).join("");
 
@@ -80,17 +88,21 @@ async function loadDashboard() {
             document.getElementById("developer-suggestions").innerHTML = "";
         }
 
+        return data;
+
     } catch (error) {
         console.error(error);
 
         document.getElementById("summary-cards").textContent =
-            "Unable to connect to Flask API. Check whether Flask is running.";
+            "Unable to connect to Flask API. Check whether the backend is running.";
+
+        return null;
     }
 }
 
 
 // ========================================
-// 2. ESCAPE HTML
+// 3. ESCAPE HTML
 // ========================================
 
 function escapeHTML(value) {
@@ -105,7 +117,7 @@ function escapeHTML(value) {
 
 
 // ========================================
-// 3. SHORT RULE IDS
+// 4. SHORT RULE IDS
 // ========================================
 
 function getShortRuleId(ruleId) {
@@ -126,7 +138,7 @@ function getShortRuleId(ruleId) {
 
 
 // ========================================
-// 4. SHORT VULNERABILITY DESCRIPTIONS
+// 5. SHORT VULNERABILITY DESCRIPTIONS
 // ========================================
 
 function getShortDescription(ruleId, message) {
@@ -162,7 +174,7 @@ function getShortDescription(ruleId, message) {
 
 
 // ========================================
-// 5. DEVELOPER SUGGESTIONS
+// 6. DEVELOPER SUGGESTIONS
 // ========================================
 
 function getDeveloperSuggestion(ruleId) {
@@ -203,7 +215,7 @@ function getDeveloperSuggestion(ruleId) {
 
 
 // ========================================
-// 6. LOAD VULNERABILITY FINDINGS
+// 7. LOAD VULNERABILITY FINDINGS
 // ========================================
 
 async function loadFindings(scanId) {
@@ -291,11 +303,7 @@ async function loadFindings(scanId) {
 
         document.getElementById("findings-table").innerHTML = html;
 
-
-        // ========================================
-        // 7. SEPARATE DEVELOPER SUGGESTIONS
-        // ========================================
-
+        // Developer suggestions
         let suggestionsHTML = "";
 
         data.findings.forEach(item => {
@@ -353,20 +361,66 @@ async function loadFindings(scanId) {
 
 
 // ========================================
-// 8. LOAD DASHBOARD WHEN PAGE OPENS
+// 8. WAIT FUNCTION
 // ========================================
 
-document.addEventListener("DOMContentLoaded", () => {
-    loadDashboard();
+function wait(milliseconds) {
+    return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
 
-    const button = document.getElementById("rescan-button");
 
-    if (button) {
-        button.addEventListener("click", triggerRescan);
+// ========================================
+// 9. AUTOMATIC SCAN STATUS CHECKING
+// ========================================
+
+async function waitForNewScan(previousScanId) {
+
+    const maxAttempts = 60;
+    const interval = 5000;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+
+        await wait(interval);
+
+        try {
+            const data = await fetchDashboardData();
+
+            const latestScan = data.recent_scans.length > 0
+                ? data.recent_scans[0]
+                : null;
+
+            if (
+                latestScan &&
+                Number(latestScan.id) > Number(previousScanId)
+            ) {
+                // New scan received and saved
+                await loadDashboard();
+
+                return true;
+            }
+
+        } catch (error) {
+            console.error("Waiting for scan results:", error);
+        }
+
+        const status = document.getElementById("scan-status");
+
+        if (status) {
+            status.textContent =
+                `Scan is running... Checking results (${attempt}/${maxAttempts})`;
+        }
     }
-});
+
+    return false;
+}
+
+
+// ========================================
+// 10. TRIGGER RESCAN
+// ========================================
 
 async function triggerRescan() {
+
     const keyInput = document.getElementById("trigger-key");
     const status = document.getElementById("scan-status");
     const button = document.getElementById("rescan-button");
@@ -379,9 +433,21 @@ async function triggerRescan() {
     }
 
     button.disabled = true;
-    status.textContent = "Requesting security scan...";
+    status.textContent = "Preparing security scan...";
 
     try {
+
+        // Get the latest scan ID before triggering
+        const previousData = await fetchDashboardData();
+
+        const previousScanId =
+            previousData.recent_scans.length > 0
+                ? Number(previousData.recent_scans[0].id)
+                : 0;
+
+        // Trigger GitHub Actions
+        status.textContent = "Requesting security scan...";
+
         const response = await fetch(`${API}/api/rescan`, {
             method: "POST",
             headers: {
@@ -395,15 +461,48 @@ async function triggerRescan() {
             throw new Error(data.error || "Unable to trigger scan.");
         }
 
-        status.textContent =
-            "Scan triggered successfully! Wait for GitHub Actions to finish.";
-
         keyInput.value = "";
 
+        status.textContent =
+            "Scan triggered successfully! Waiting for GitHub Actions to finish...";
+
+        // Automatically wait for the new scan
+        const completed = await waitForNewScan(previousScanId);
+
+        if (completed) {
+
+            status.textContent =
+                "Security scan completed! Dashboard updated with the latest results.";
+
+        } else {
+
+            status.textContent =
+                "The scan has not appeared yet. Check GitHub Actions and refresh the dashboard later.";
+        }
+
     } catch (error) {
+
+        console.error(error);
         status.textContent = error.message;
 
     } finally {
+
         button.disabled = false;
     }
 }
+
+
+// ========================================
+// 11. LOAD DASHBOARD WHEN PAGE OPENS
+// ========================================
+
+document.addEventListener("DOMContentLoaded", () => {
+
+    loadDashboard();
+
+    const button = document.getElementById("rescan-button");
+
+    if (button) {
+        button.addEventListener("click", triggerRescan);
+    }
+});
